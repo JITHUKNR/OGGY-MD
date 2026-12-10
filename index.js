@@ -34,6 +34,27 @@ async function main() {
     return;
   }
 
+  const startServer = () => {
+    const PORT = process.env.PORT || 3000;
+
+    const server = http.createServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end("OK");
+      } else {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end("Raganork Bot is running!");
+      }
+    });
+
+    server.listen(PORT, "0.0.0.0", () => {
+      console.log(`- Web server listening on port ${PORT}`);
+      logger.info(`Web server listening on port ${PORT}`);
+    });
+  };
+
+  if (process.env.USE_SERVER !== "false") startServer();
+
   try {
     await initializeDatabase();
     console.log("- Database initialized");
@@ -68,26 +89,6 @@ async function main() {
   logger.info("Bot initialization complete");
 
   initializeKickBot();
-
-  const startServer = () => {
-    const PORT = process.env.PORT || 3000;
-
-    const server = http.createServer((req, res) => {
-      if (req.url === "/health") {
-        res.writeHead(200, { "Content-Type": "text/plain" });
-        res.end("OK");
-      } else {
-        res.writeHead(200, { "Content-Type": "text/plain" });
-        res.end("Raganork Bot is running!");
-      }
-    });
-
-    server.listen(PORT, () => {
-      logger.info(`Web server listening on port ${PORT}`);
-    });
-  };
-
-  if (process.env.USE_SERVER !== "false") startServer();
 }
 
 if (require.main === module) {
