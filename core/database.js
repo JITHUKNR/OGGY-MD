@@ -1,3 +1,8 @@
+// Copyright (C) 2021-2026 Sourav K (souravkl11)
+//
+// Part of Raganork-MD, free software under version 3 of the GNU General Public
+// License with additional terms. See the LICENSE and NOTICE files.
+
 const { DataTypes } = require('sequelize');
 const { logger, sequelize } = require('../config');
 
@@ -27,8 +32,49 @@ const WhatsappSession = sequelize.define('WhatsappSession', {
                 this.setDataValue('sessionData', null);
             }
         }
+    },
+    creds: {
+        type: DataTypes.TEXT,
+        allowNull: true
+    },
+    storageVersion: {
+        type: DataTypes.INTEGER,
+        allowNull: true
     }
 });
+
+const WhatsappSessionKey = sequelize.define('WhatsappSessionKey', {
+    sessionId: {
+        type: DataTypes.STRING,
+        primaryKey: true,
+        allowNull: false
+    },
+    keyName: {
+        type: DataTypes.STRING,
+        primaryKey: true,
+        allowNull: false
+    },
+    value: {
+        type: DataTypes.TEXT,
+        allowNull: false
+    }
+}, {
+    timestamps: false,
+    indexes: [{ fields: ['sessionId'] }]
+});
+
+// sync() never alters, so add newer columns by hand
+async function ensureColumns(model, columns) {
+    const queryInterface = sequelize.getQueryInterface();
+    const tableName = model.getTableName();
+    const description = await queryInterface.describeTable(tableName);
+    for (const [name, spec] of Object.entries(columns)) {
+        if (!description[name]) {
+            logger.info(`Adding column '${name}' to '${tableName}'`);
+            await queryInterface.addColumn(tableName, name, spec);
+        }
+    }
+}
 
 const BotVariable = sequelize.define('BotVariable', {
     key: {
@@ -49,15 +95,47 @@ const BotVariable = sequelize.define('BotVariable', {
     timestamps: true
 });
 
-async function initializeDatabase() {
+const SessionVariable = sequelize.define('SessionVariable', {
+    accountId: {
+        type: DataTypes.STRING,
+        primaryKey: true,
+        allowNull: false
+    },
+    key: {
+        type: DataTypes.STRING,
+        primaryKey: true,
+        allowNull: false
+    },
+    value: {
+        type: DataTypes.TEXT,
+        allowNull: true
+    }
+}, {
+    tableName: 'session_variables',
+    timestamps: true
+});
+
+let initializing = null;
+function initializeDatabase() {
+    if (!initializing) initializing = runInitializeDatabase();
+    return initializing;
+}
+
+async function runInitializeDatabase() {
     try {
         await sequelize.authenticate();
         logger.info('Database connection established.');
         await WhatsappSession.sync();
-        logger.info('WhatsappSession table synced.');
+        await ensureColumns(WhatsappSession, {
+            creds: { type: DataTypes.TEXT, allowNull: true },
+            storageVersion: { type: DataTypes.INTEGER, allowNull: true },
+        });
+        await WhatsappSessionKey.sync();
+        logger.info('WhatsappSession tables synced.');
 
         await BotVariable.sync();
-        logger.info('BotVariable table synced.');
+        await SessionVariable.sync();
+        logger.info('BotVariable and SessionVariable tables synced.');
 
     } catch (error) {
         logger.error('DB initialization error:', error);
@@ -92,12 +170,7 @@ async function migrateSudoToLID(client) {
             }
             
             if (lids.length > 0) {
-                await BotVariable.upsert({
-                    key: 'SUDO_MAP',
-                    value: JSON.stringify(lids)
-                });
-
-                config.SUDO_MAP = JSON.stringify(lids);
+                await require('./config/store').set('SUDO_MAP', JSON.stringify(lids), { persist: true });
                 logger.info(`Successfully migrated ${lids.length} SUDO entries to SUDO_MAP`);
             }
         } catch (error) {
@@ -109,7 +182,10 @@ async function migrateSudoToLID(client) {
 module.exports = {
     sequelize,
     WhatsappSession,
+    WhatsappSessionKey,
     BotVariable,
+    SessionVariable,
+    ensureColumns,
     initializeDatabase,
     migrateSudoToLID
 };
