@@ -91,7 +91,7 @@ async function processFile(message, targetData) {
 // --- 1. COMMAND HANDLER (.file, .dl, .download) ---
 Module(
   {
-    pattern: "^[.]?(file|dl|download|get)(?:\\s+(.*))?$",
+    pattern: "(file|dl|download|get)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Download Files from MediaFire, Mega, and Sfile",
     use: "download",

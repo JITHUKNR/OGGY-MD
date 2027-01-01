@@ -102,7 +102,7 @@ async function processSpotify(message, targetUrl) {
 // --- 1. COMMAND HANDLER (.spotify, .sp) ---
 Module(
   {
-    pattern: "^[.]?(sp|spotify|song|audio|mp3)(?:\\s+(.*))?$",
+    pattern: "(sp|spotify|song|audio|mp3)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Download High Quality Spotify Tracks",
     use: "download",

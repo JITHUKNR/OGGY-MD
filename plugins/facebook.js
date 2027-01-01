@@ -60,7 +60,7 @@ async function processFacebook(message, targetUrl) {
 // --- 1. COMMAND HANDLER (.fb, .facebook, .video) ---
 Module(
   {
-    pattern: "^[.]?(fb|facebook|fbvideo|fbreel|video)(?:\\s+(.*))?$",
+    pattern: "(fb|facebook|fbvideo|fbreel|video)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Download High Quality Facebook Videos, Reels & Photos",
     use: "download",

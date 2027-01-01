@@ -96,7 +96,7 @@ async function processThreads(message, cmd, targetUrl) {
 // --- 1. COMMAND HANDLER (.th, .threads) ---
 Module(
   {
-    pattern: "^[.]?(th|threads|photo|pic|image|video|mp4)(?:\\s+(.*))?$",
+    pattern: "(th|threads|photo|pic|image|video|mp4)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Download High Quality Threads Photos and Videos",
     use: "download",

@@ -61,20 +61,25 @@ function Module(info, func) {
     function: func,
   };
 
+  const buildPattern = (rawPattern, useHandler) => {
+    const prefix = useHandler ? handlerPrefix : "";
+    const cleaned =
+      prefix && prefix.startsWith("^")
+        ? String(rawPattern).replace(/^\^/, "")
+        : String(rawPattern);
+    return new RegExp(`${prefix}${cleaned}`, "is");
+  };
+
   if (info.on === undefined && info.pattern === undefined) {
     commandInfo.on = "message";
     commandInfo.fromMe = false;
   } else if (info.on !== undefined && validEventTypes.includes(info.on)) {
     commandInfo.on = info.on;
     if (info.pattern !== undefined) {
-      const prefix = (info.handler ?? true) ? handlerPrefix : "";
-      const patternStr = `${prefix}${info.pattern}`;
-      commandInfo.pattern = new RegExp(patternStr, "s");
+      commandInfo.pattern = buildPattern(info.pattern, info.handler ?? true);
     }
   } else if (info.pattern !== undefined) {
-    const prefix = (info.handler ?? true) ? handlerPrefix : "";
-    const patternStr = `${prefix}${info.pattern}`;
-    commandInfo.pattern = new RegExp(patternStr, "s");
+    commandInfo.pattern = buildPattern(info.pattern, info.handler ?? true);
   }
 
   Commands.push(commandInfo);

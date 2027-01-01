@@ -114,7 +114,7 @@ async function processTikTok(message, cmd, targetUrl) {
 // --- 1. COMMAND HANDLER (.tt, .tiktok) ---
 Module(
   {
-    pattern: "^[.]?(tt|tiktok|ttdl|video|song|photo|pic|mp3|mp4)(?:\\s+(.*))?$",
+    pattern: "(tt|tiktok|ttdl|video|song|photo|pic|mp3|mp4)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Download High Quality TikTok Videos (No Watermark) & Audio",
     use: "download",
