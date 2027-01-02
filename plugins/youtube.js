@@ -544,34 +544,14 @@ const downloadWithYtDlpAudio = async (targetOrQuery) => {
   try {
     const baseArgs = [
       "--no-playlist",
-      "--no-warnings",
+      "--js-runtimes",
+      "node",
+      "--remote-components",
+      "ejs:github",
       ...(cookiePath
         ? ["--cookies", cookiePath]
         : ["--extractor-args", "youtube:player_client=android_vr,web_safari"]),
     ];
-
-    let title = "YouTube Song";
-    let author = "🎧 OGGY-MD MUSIC ENGINE";
-    let thumbnail = "";
-    let resolvedTarget = target;
-
-    try {
-      const { stdout } = await runExecFile(
-        "yt-dlp",
-        [...baseArgs, "--print", "%(title)s\t%(uploader)s\t%(thumbnail)s\t%(webpage_url)s", target],
-        25000
-      );
-      const firstLine = stdout.split(/\r?\n/).find(Boolean);
-      if (firstLine) {
-        const parts = firstLine.split("\t");
-        if (parts[0]) title = parts[0].trim();
-        if (parts[1]) author = parts[1].trim();
-        if (parts[2] && /^https?:\/\//.test(parts[2])) thumbnail = parts[2].trim();
-        if (parts[3] && /^https?:\/\//.test(parts[3])) resolvedTarget = parts[3].trim();
-      }
-    } catch (metaErr) {
-      console.error("[yt-dlp meta]", metaErr?.stderr?.slice?.(0, 200) || metaErr?.message);
-    }
 
     const { stdout } = await runExecFile(
       "yt-dlp",
@@ -580,22 +560,35 @@ const downloadWithYtDlpAudio = async (targetOrQuery) => {
         "--max-filesize",
         "25M",
         "-f",
-        "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
+        "bestaudio/best",
+        "--print",
+        "%(title)s\t%(uploader)s\t%(thumbnail)s",
         "--print",
         "after_move:filepath",
         "-o",
         outTemplate,
-        resolvedTarget,
+        target,
       ],
-      55000
+      70000
     );
-    const filePath = stdout
+
+    const lines = stdout
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .filter((l) => l && fs.existsSync(l))
-      .pop();
-
+      .filter(Boolean);
+    const filePath = [...lines].reverse().find((l) => fs.existsSync(l));
     if (!filePath) throw new Error("yt-dlp did not produce an audio file");
+
+    let title = "YouTube Song";
+    let author = "🎧 OGGY-MD MUSIC ENGINE";
+    let thumbnail = "";
+    const metaLine = lines.find((l) => l !== filePath && l.includes("\t"));
+    if (metaLine) {
+      const parts = metaLine.split("\t");
+      if (parts[0]) title = parts[0].trim();
+      if (parts[1]) author = parts[1].trim();
+      if (parts[2] && /^https?:\/\//.test(parts[2])) thumbnail = parts[2].trim();
+    }
 
     const isMp3 = filePath.toLowerCase().endsWith(".mp3");
     const isM4a = filePath.toLowerCase().endsWith(".m4a");
@@ -616,32 +609,43 @@ const downloadWithYtDlpVideo = async (targetOrQuery) => {
   const isUrl = /^https?:\/\//i.test(targetOrQuery);
   const target = isUrl ? targetOrQuery : `ytsearch1:${targetOrQuery}`;
   const outTemplate = getTempPath(`ytdlp_v_${Date.now()}.%(ext)s`);
+  const cookiePath = writeTempCookies();
 
-  const dlArgs = [
-    "--no-playlist",
-    "--no-warnings",
-    "--max-filesize",
-    "45M",
-    "-f",
-    "best[height<=720][ext=mp4]/best[ext=mp4]/best",
-    "--print",
-    "title",
-    "--print",
-    "after_move:filepath",
-    "-o",
-    outTemplate,
-    target,
-  ];
-  const { stdout } = await runExecFile("yt-dlp", dlArgs, 65000);
-  const lines = stdout
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const filePath = lines.reverse().find((l) => fs.existsSync(l));
-  const title = lines.find((l) => l !== filePath) || "YouTube Video";
+  try {
+    const dlArgs = [
+      "--no-playlist",
+      "--js-runtimes",
+      "node",
+      "--remote-components",
+      "ejs:github",
+      ...(cookiePath
+        ? ["--cookies", cookiePath]
+        : ["--extractor-args", "youtube:player_client=android_vr,web_safari"]),
+      "--max-filesize",
+      "45M",
+      "-f",
+      "best[height<=720][ext=mp4]/best[ext=mp4]/best",
+      "--print",
+      "title",
+      "--print",
+      "after_move:filepath",
+      "-o",
+      outTemplate,
+      target,
+    ];
+    const { stdout } = await runExecFile("yt-dlp", dlArgs, 75000);
+    const lines = stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const filePath = [...lines].reverse().find((l) => fs.existsSync(l));
+    const title = lines.find((l) => l !== filePath) || "YouTube Video";
 
-  if (!filePath) throw new Error("yt-dlp did not produce a video file");
-  return { filePath, title };
+    if (!filePath) throw new Error("yt-dlp did not produce a video file");
+    return { filePath, title };
+  } finally {
+    safeDeleteFile(cookiePath);
+  }
 };
 
 // --- UNIVERSAL MENU GENERATOR ---
@@ -725,13 +729,12 @@ Module(
         });
 
         const listText =
-          `╭━━━〔 🎶 *OGGY-MD SONG LIST* 〕━━━╮\n` +
-          `┃ 🔍 *Search:* ${query}\n` +
-          `┃\n` +
-          `${lines.join("\n")}\n` +
-          `┃\n` +
-          `┃ 💡 _Reply with a number (1–${items.length}) to download!_\n` +
-          `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`;
+          `🎶 *OGGY-MD SONG LIST*\n` +
+          `🔍 *Search:* ${query}\n` +
+          `━━━━━━━━━━━━━━━\n` +
+          `${lines.map((l) => l.replace(/^┃\s*/, "")).join("\n")}\n` +
+          `━━━━━━━━━━━━━━━\n` +
+          `💡 _Reply with a number (1–${items.length}) to download!_`;
 
         const sentList = await message.sendReply(listText);
         await safeDeleteMsg(message, searchMsg);
@@ -835,7 +838,7 @@ Module(
           });
           sent = true;
         } catch (dlErr) {
-          console.error("[Play yt-dlp]", dlErr?.stderr?.slice?.(0, 250) || dlErr?.message || dlErr);
+          console.error("[Play yt-dlp]", dlErr?.stderr?.slice?.(0, 700) || dlErr?.message || dlErr);
         }
       }
 
