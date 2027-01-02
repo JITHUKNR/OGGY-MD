@@ -107,8 +107,8 @@ Module(
       author: author,
       packname: pack,
       categories: (STICKER_DATA && STICKER_DATA.split(";")[2]) || "😂",
-      android: "https://github.com/souravkl11/Raganork-md/",
-      ios: "https://github.com/souravkl11/Raganork-md/",
+      android: "https://github.com/JITHUKNR/OGGY-MD",
+      ios: "https://github.com/JITHUKNR/OGGY-MD",
     };
 
     const waitMsg = await message.send(`_Fetching Telegram sticker pack: ${packName}..._`);

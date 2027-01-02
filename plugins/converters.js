@@ -145,7 +145,7 @@ const encodeAnimatedWebp = (inputPath, outputPath, profile) => {
 
 // High Quality Custom Sticker Converter function
 const toHDSticker = async (inputPath, isVideo = false) => {
-  const tempDir = "/tmp/raganork";
+  const tempDir = "/tmp/oggy";
   if (!fs.existsSync(tempDir)) {
     try {
       fs.mkdirSync(tempDir, { recursive: true });
@@ -222,8 +222,8 @@ Module(
       author: author,
       packname: pack,
       categories: (STICKER_DATA && STICKER_DATA.split(";")[2]) || "😂",
-      android: "https://github.com/souravkl11/Raganork-md/",
-      ios: "https://github.com/souravkl11/Raganork-md/",
+      android: "https://github.com/JITHUKNR/OGGY-MD",
+      ios: "https://github.com/JITHUKNR/OGGY-MD",
     };
 
     const hasDirectMedia = !!(
@@ -271,7 +271,7 @@ Module(
       return;
     }
 
-    const tempDir = "/tmp/raganork";
+    const tempDir = "/tmp/oggy";
     if (!fs.existsSync(tempDir)) {
       try {
         fs.mkdirSync(tempDir, { recursive: true });
@@ -612,8 +612,8 @@ Module(
       author: (STICKER_DATA && STICKER_DATA.split(";")[1]) || "",
       packname: message.senderName,
       categories: (STICKER_DATA && STICKER_DATA.split(";")[2]) || "😂",
-      android: "https://github.com/souravkl11/Raganork-md/",
-      ios: "https://github.com/souravkl11/Raganork-md/",
+      android: "https://github.com/JITHUKNR/OGGY-MD",
+      ios: "https://github.com/JITHUKNR/OGGY-MD",
     };
     await message.sendMessage(
       fs.readFileSync(await addExif(result, exif)),

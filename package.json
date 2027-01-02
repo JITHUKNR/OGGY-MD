@@ -1,17 +1,17 @@
 {
-  "name": "raganork-md",
+  "name": "oggy-md",
   "version": "6.3.0",
-  "description": "A multi functional wa bot.",
+  "description": "OGGY-MD multi functional WhatsApp bot.",
   "main": "index.js",
   "type": "commonjs",
   "scripts": {
-    "start": "pm2 start index.js --name raganork-md --attach"
+    "start": "pm2 start index.js --name oggy-md --attach"
   },
   "keywords": [
     "whatsapp",
     "bot",
     "baileys",
-    "raganork"
+    "oggy"
   ],
   "author": "Sourav K",
   "license": "GPL-3.0-or-later",

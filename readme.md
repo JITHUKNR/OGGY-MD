@@ -1,32 +1,12 @@
-# Raganork-MD
+# OGGY-MD
 
-<p align="center">
-  <a href="https://rgnk.site">
-    <img src="https://i.ibb.co/QL4BQQ6/Untitled-1.png" alt="Get Session" width="300"/>
-  </a>
-</p>
-
-A lightweight WhatsApp bot framework with multi-session support and extensive configuration options. Complete rewrite of the original Raganork project for better stability and performance.
+A lightweight WhatsApp bot with multi-session support and extensive configuration options (built on Raganork-MD, GPL-3.0).
 
 ## Get Started
 
 #### 1. Get Your Session String
 
-<p align="center">
-  <a href="https://rgnk.site">
-    <img src="https://i.ibb.co/fVWcycPc/get-session.png" alt="Get Session" width="200"/>
-  </a>
-</p>
-
 **Important for Cloud Deployments:** If you're deploying on platforms like Render, Koyeb, Railway, or similar cloud services, you'll need a `DATABASE_URL` (PostgreSQL) for persistent storage. VPS deployments can use local file storage.
-
-#### 2. Deploy and setup your bot
-
-<p align="center">
-  <a href="https://rgnk.site">
-    <img src="https://i.ibb.co/fVsfPsjk/deploy-bot.png" alt="Get Session" width="200"/>
-  </a>
-</p>
 
 ## Features
 
@@ -35,6 +15,7 @@ A lightweight WhatsApp bot framework with multi-session support and extensive co
 - Extensive plugin system
 - Group management tools
 - Media download functionality
+- Sound sticker support (`saudio`)
 - Excellent caching and session management
 
 ## Prerequisites
@@ -44,7 +25,7 @@ A lightweight WhatsApp bot framework with multi-session support and extensive co
 - FFmpeg
 - Yarn package manager
 - PM2 (for process management)
-- Database URL (postgreSQL - for cloud deployments)
+- Database URL (PostgreSQL - for cloud deployments)
 
 ## Installation
 
@@ -52,8 +33,8 @@ A lightweight WhatsApp bot framework with multi-session support and extensive co
 
 ```bash
 npm install -g yarn pm2
-git clone https://github.com/souravkl11/raganork-md.git
-cd raganork-md
+git clone https://github.com/JITHUKNR/OGGY-MD.git
+cd OGGY-MD
 ```
 
 ### Install Dependencies
@@ -84,7 +65,7 @@ SESSION=RGNK~d7a5s66,RGNK~7ad8cW
 
 ```
 # Bot Configuration
-BOT_NAME=Your Bot Name
+BOT_NAME=OGGY-MD
 HANDLERS=.,!
 SUDO=919876543210
 
@@ -106,10 +87,10 @@ npm start
 
 ```bash
 # Stop bot
-pm2 stop raganork-md
+pm2 stop oggy-md
 
 # Restart bot
-pm2 restart raganork-md
+pm2 restart oggy-md
 ```
 
 ## Commands
@@ -124,7 +105,7 @@ Default prefix: `.`
 ## File Structure
 
 ```
-raganork-md/
+OGGY-MD/
 ├── plugins/     # Bot plugins
 ├── core/        # Core libraries
 ├── output/      # Operational outputs
@@ -134,23 +115,18 @@ raganork-md/
 └── package.json # Dependencies
 ```
 
-## Support
-
-- [Telegram Group](https://t.me/raganork_in)
-- [Official Website](https://raganork.live)
-
 ## Legal Notice
 
 ⚠️ **Use at your own risk.** This bot uses unofficial WhatsApp Web API methods and may result in temporary or permanent account bans.
 
 - This code is in no way affiliated, authorized, maintained, sponsored or endorsed by WhatsApp or any of its affiliates.
 - WhatsApp is a trademark of WhatsApp Inc., registered in the U.S. and other countries.
-- This software is provided for educational and research purposes only
+- This software is provided for educational and research purposes only.
 - Powered by [Baileys](https://github.com/WhiskeySockets/Baileys)
 
 ## License
 
-GPL License - See LICENSE file for details.
+GPL-3.0 License - See LICENSE file for details. Based on Raganork-MD (copyright preserved in source headers).
 
 ---
 

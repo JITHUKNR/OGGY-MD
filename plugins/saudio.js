@@ -111,8 +111,8 @@ const stickerExif = (message) => {
     author: parts[1] || "",
     packname: parts[0] || message.senderName || "OGGY-MD",
     categories: parts[2] || "🔊",
-    android: "https://github.com/souravkl11/Raganork-md/",
-    ios: "https://github.com/souravkl11/Raganork-md/",
+    android: "https://github.com/JITHUKNR/OGGY-MD",
+    ios: "https://github.com/JITHUKNR/OGGY-MD",
   };
 };
 

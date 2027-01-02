@@ -7,7 +7,7 @@ const path = require("path");
 var handler = HANDLERS !== "false" ? HANDLERS.split("")[0] : ".";
 const { setVar, delVar } = require("./manage");
 
-const LOCAL_MENTION_DIR = "/root/RAGANORK-BOT";
+const LOCAL_MENTION_DIR = "/root/OGGY-BOT";
 const LOCAL_MENTION_FILE = path.join(LOCAL_MENTION_DIR, "mention_media");
 
 function getMentionReply() {
