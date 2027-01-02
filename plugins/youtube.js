@@ -2,6 +2,7 @@ const { Module } = require("../main");
 const botConfig = require("../config");
 const axios = require("axios");
 const fs = require("fs");
+const ffmpeg = require("fluent-ffmpeg");
 const { execFile } = require("child_process");
 const { getTempPath } = require("../core/helpers");
 const { downloadAudio, convertM4aToMp3, searchYoutube } = require("./utils/yt");
@@ -78,6 +79,74 @@ const runExecFile = (bin, args, timeoutMs = 45000) =>
       resolve({ stdout: String(stdout || ""), stderr: String(stderr || "") });
     });
   });
+
+const convertToMp3File = (inputPath) =>
+  new Promise((resolve, reject) => {
+    const outPath = getTempPath(`play_${Date.now()}_${Math.floor(Math.random() * 1000)}.mp3`);
+    ffmpeg(inputPath)
+      .noVideo()
+      .outputOptions([
+        "-y",
+        "-acodec", "libmp3lame",
+        "-b:a", "128k",
+        "-ar", "44100",
+        "-ac", "2",
+      ])
+      .format("mp3")
+      .save(outPath)
+      .on("end", () => resolve(outPath))
+      .on("error", reject);
+  });
+
+const sendPlayableAudio = async ({ message, inputPath, buffer, mimetype, title, author, engineName, tempFiles }) => {
+  let finalPath = inputPath || null;
+  let finalMime = mimetype || "audio/mpeg";
+  let sourcePath = inputPath || null;
+
+  if (!sourcePath && buffer) {
+    sourcePath = getTempPath(`play_src_${Date.now()}_${Math.floor(Math.random() * 1000)}.m4a`);
+    fs.writeFileSync(sourcePath, buffer);
+    tempFiles.push(sourcePath);
+  }
+
+  if (sourcePath && !sourcePath.toLowerCase().endsWith(".mp3")) {
+    try {
+      const mp3Path = await convertToMp3File(sourcePath);
+      tempFiles.push(mp3Path);
+      finalPath = mp3Path;
+      finalMime = "audio/mpeg";
+    } catch (convErr) {
+      console.error(`[Play MP3 Convert:${engineName}]`, convErr?.message || convErr);
+      finalPath = sourcePath;
+    }
+  } else if (sourcePath) {
+    finalPath = sourcePath;
+    finalMime = "audio/mpeg";
+  }
+
+  const audioBuf = finalPath ? fs.readFileSync(finalPath) : buffer;
+  const infoText = `🎧 *${title || "Song"}*${author ? `\n👤 _${author}_` : ""}`;
+  await message.client.sendMessage(
+    message.jid,
+    { text: infoText },
+    { quoted: message.data }
+  ).catch(() => {});
+
+  const sentMsg = await message.client.sendMessage(
+    message.jid,
+    {
+      audio: audioBuf,
+      mimetype: finalMime,
+      ptt: false,
+    },
+    { quoted: message.data }
+  );
+
+  console.log(
+    `[Play] Sent via ${engineName}: ${title} | mime=${finalMime} | size=${Math.round(audioBuf.length / 1024)}KB | msgId=${sentMsg?.key?.id || "none"}`
+  );
+  return sentMsg;
+};
 
 // --- Engine 1: JioSaavn (saavn.sumit.co) - fast direct CDN, zero YouTube bot blocks ---
 const searchAndFetchSaavn = async (query) => {
@@ -291,25 +360,15 @@ Module(
         try {
           const saavn = await searchAndFetchSaavn(query);
           if (saavn && saavn.buffer?.length > 0) {
-            await message.client.sendMessage(
-              message.jid,
-              {
-                audio: saavn.buffer,
-                mimetype: saavn.mimetype,
-                fileName: `${sanitizeFileName(saavn.title)}.${saavn.ext}`,
-                contextInfo: {
-                  externalAdReply: {
-                    title: saavn.title,
-                    body: saavn.author,
-                    thumbnailUrl: saavn.thumbnail,
-                    mediaType: 2,
-                    renderLargerThumbnail: true,
-                  },
-                },
-              },
-              { quoted: message.data }
-            );
-            console.log(`[Play] Sent via JioSaavn: ${saavn.title} (${Math.round(saavn.buffer.length / 1024)}KB)`);
+            await sendPlayableAudio({
+              message,
+              buffer: saavn.buffer,
+              mimetype: saavn.mimetype,
+              title: saavn.title,
+              author: saavn.author,
+              engineName: "JioSaavn",
+              tempFiles,
+            });
             sent = true;
           }
         } catch (saavnErr) {
@@ -322,8 +381,7 @@ Module(
         try {
           let targetUrl = directUrl;
           let title = "YouTube Song";
-          let author = "🎧 OGGY-MD MUSIC ENGINE";
-          let thumbnail = "";
+          let author = "";
 
           if (!targetUrl) {
             const results = await searchYoutube(query, 1);
@@ -338,43 +396,16 @@ Module(
             if (result?.path) tempFiles.push(result.path);
             title = result.title || title;
             author = result?.info?.channel?.name || author;
-            thumbnail = result?.info?.thumbnail || "";
 
-            let finalPath = result.path;
-            try {
-              const mp3Path = await convertM4aToMp3(result.path, {
-                title,
-                artist: author,
-                thumbnail,
-              });
-              if (mp3Path) {
-                tempFiles.push(mp3Path);
-                finalPath = mp3Path;
-              }
-            } catch (convErr) {
-              console.error("[Play YT Convert]", convErr?.message || convErr);
-            }
-
-            const isMp3 = finalPath.toLowerCase().endsWith(".mp3");
-            await message.client.sendMessage(
-              message.jid,
-              {
-                audio: fs.readFileSync(finalPath),
-                mimetype: isMp3 ? "audio/mpeg" : "audio/mp4",
-                fileName: `${sanitizeFileName(title)}.${isMp3 ? "mp3" : "m4a"}`,
-                contextInfo: {
-                  externalAdReply: {
-                    title,
-                    body: author,
-                    thumbnailUrl: thumbnail,
-                    mediaType: 2,
-                    renderLargerThumbnail: true,
-                  },
-                },
-              },
-              { quoted: message.data }
-            );
-            console.log(`[Play] Sent via utils/yt.js: ${title}`);
+            await sendPlayableAudio({
+              message,
+              inputPath: result.path,
+              mimetype: "audio/mp4",
+              title,
+              author,
+              engineName: "utils/yt.js",
+              tempFiles,
+            });
             sent = true;
           }
         } catch (ytErr) {
@@ -388,25 +419,15 @@ Module(
           const ytdlp = await downloadWithYtDlpAudio(directUrl || query);
           tempFiles.push(ytdlp.filePath);
 
-          await message.client.sendMessage(
-            message.jid,
-            {
-              audio: fs.readFileSync(ytdlp.filePath),
-              mimetype: ytdlp.mimetype,
-              fileName: `${sanitizeFileName(ytdlp.title)}.${ytdlp.ext}`,
-              contextInfo: {
-                externalAdReply: {
-                  title: ytdlp.title,
-                  body: ytdlp.author,
-                  thumbnailUrl: ytdlp.thumbnail,
-                  mediaType: 2,
-                  renderLargerThumbnail: true,
-                },
-              },
-            },
-            { quoted: message.data }
-          );
-          console.log(`[Play] Sent via yt-dlp: ${ytdlp.title}`);
+          await sendPlayableAudio({
+            message,
+            inputPath: ytdlp.filePath,
+            mimetype: ytdlp.mimetype,
+            title: ytdlp.title,
+            author: ytdlp.author,
+            engineName: "yt-dlp",
+            tempFiles,
+          });
           sent = true;
         } catch (dlErr) {
           console.error("[Play yt-dlp]", dlErr?.stderr?.slice?.(0, 250) || dlErr?.message || dlErr);
