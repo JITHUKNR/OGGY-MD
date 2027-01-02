@@ -140,7 +140,7 @@ async function deleteWaitMessage(message, waitMsg) {
 // കമാൻഡ്: .ig അല്ലെങ്കിൽ .igstalk (case-insensitive)
 Module(
   {
-    pattern: "(?:[iI][gG]|[iI][gG][sS][tT][aA][lL][kK])(?:\\s+(.*))?$",
+    pattern: "(ig|igstalk)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Fetches Instagram Profile Details and DP",
     usage: ".ig <username>",
