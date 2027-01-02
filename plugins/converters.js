@@ -105,52 +105,91 @@ Module(
   }
 );
 
-// High Quality Custom Sticker Converter function
-const toHDSticker = (inputPath, isVideo = false) => {
+const MAX_ANIM_STICKER_BYTES = 480 * 1024;
+
+const VIDEO_STICKER_PROFILES = [
+  { duration: 5, size: 512, fps: 12, q: 50 },
+  { duration: 5, size: 512, fps: 10, q: 35 },
+  { duration: 4, size: 384, fps: 10, q: 30 },
+  { duration: 3, size: 320, fps: 8, q: 25 },
+  { duration: 2, size: 256, fps: 6, q: 20 },
+];
+
+const encodeAnimatedWebp = (inputPath, outputPath, profile) => {
   return new Promise((resolve, reject) => {
-    const tempDir = "/tmp/raganork";
-    if (!fs.existsSync(tempDir)) {
+    ffmpeg(inputPath)
+      .setStartTime(0)
+      .setDuration(profile.duration)
+      .videoFilters([
+        `scale=${profile.size}:${profile.size}:flags=lanczos:force_original_aspect_ratio=decrease`,
+        `pad=${profile.size}:${profile.size}:(ow-iw)/2:(oh-ih)/2:color=#00000000`,
+        "format=yuva420p",
+        `fps=${profile.fps}`,
+      ])
+      .outputOptions([
+        "-y",
+        "-vcodec", "libwebp",
+        "-lossless", "0",
+        "-compression_level", "4",
+        "-q:v", String(profile.q),
+        "-loop", "0",
+        "-preset", "default",
+        "-an",
+        "-f", "webp",
+      ])
+      .save(outputPath)
+      .on("end", () => resolve(outputPath))
+      .on("error", (err) => reject(err));
+  });
+};
+
+// High Quality Custom Sticker Converter function
+const toHDSticker = async (inputPath, isVideo = false) => {
+  const tempDir = "/tmp/raganork";
+  if (!fs.existsSync(tempDir)) {
+    try {
+      fs.mkdirSync(tempDir, { recursive: true });
+    } catch (e) {}
+  }
+  const outputPath = getTempPath(`hd_stk_${Date.now()}.webp`);
+
+  if (isVideo) {
+    let lastErr = null;
+    for (const profile of VIDEO_STICKER_PROFILES) {
       try {
-        fs.mkdirSync(tempDir, { recursive: true });
-      } catch (e) {}
+        await encodeAnimatedWebp(inputPath, outputPath, profile);
+        const bytes = fs.existsSync(outputPath) ? fs.statSync(outputPath).size : 0;
+        console.log(
+          `Video sticker pass (${profile.size}px ${profile.fps}fps q${profile.q} ${profile.duration}s): ${Math.round(bytes / 1024)}KB`
+        );
+        if (bytes > 0 && bytes <= MAX_ANIM_STICKER_BYTES) {
+          return outputPath;
+        }
+      } catch (err) {
+        lastErr = err;
+        console.error("Video sticker pass failed:", err.message);
+      }
     }
-    const outputPath = getTempPath(`hd_stk_${Date.now()}.webp`);
-    let command = ffmpeg(inputPath).outputOptions(["-y"]);
-
-    if (isVideo) {
-      command
-        .videoFilters([
-          "scale=512:512:flags=lanczos:force_original_aspect_ratio=decrease",
-          "format=rgba",
-          "pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000",
-          "fps=15"
-        ])
-        .outputOptions([
-          "-vcodec", "libwebp",
-          "-lossless", "0",
-          "-compression_level", "6",
-          "-q:v", "70",
-          "-loop", "0",
-          "-preset", "picture",
-          "-an",
-          "-vsync", "0"
-        ]);
-    } else {
-      command
-        .videoFilters([
-          "scale=512:512:flags=lanczos:force_original_aspect_ratio=decrease",
-          "format=rgba",
-          "pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000"
-        ])
-        .outputOptions([
-          "-vcodec", "libwebp",
-          "-lossless", "1",
-          "-qscale", "100",
-          "-preset", "drawing"
-        ]);
+    if (fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0) {
+      return outputPath;
     }
+    throw lastErr || new Error("Video sticker conversion produced empty file");
+  }
 
-    command
+  return new Promise((resolve, reject) => {
+    ffmpeg(inputPath)
+      .outputOptions(["-y"])
+      .videoFilters([
+        "scale=512:512:flags=lanczos:force_original_aspect_ratio=decrease",
+        "format=rgba",
+        "pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000",
+      ])
+      .outputOptions([
+        "-vcodec", "libwebp",
+        "-lossless", "1",
+        "-qscale", "100",
+        "-preset", "drawing",
+      ])
       .save(outputPath)
       .on("end", () => resolve(outputPath))
       .on("error", (err) => reject(err));
@@ -190,7 +229,11 @@ Module(
     const hasDirectMedia = !!(
       message.image ||
       message.video ||
-      (message.data && message.data.message && (message.data.message.imageMessage || message.data.message.videoMessage))
+      (message.data &&
+        message.data.message &&
+        (message.data.message.imageMessage ||
+          message.data.message.videoMessage ||
+          message.data.message.ptvMessage))
     );
 
     const targetMedia = hasDirectMedia ? message : (message.reply_message ? message.reply_message : null);
@@ -238,7 +281,10 @@ Module(
     let isVideo = !!(
       targetMedia.video ||
       (targetMedia.mimetype && targetMedia.mimetype.includes("video")) ||
-      (targetMedia.data && targetMedia.data.message && targetMedia.data.message.videoMessage)
+      (targetMedia.data &&
+        targetMedia.data.message &&
+        (targetMedia.data.message.videoMessage ||
+          targetMedia.data.message.ptvMessage))
     );
 
     var savedFile = await targetMedia.download();
@@ -246,50 +292,20 @@ Module(
 
     let fileToConvert = savedFile;
     let trimmedFile = null;
-
-    if (isVideo) {
-      try {
-        trimmedFile = getTempPath(`trim_${Date.now()}.mp4`);
-        await new Promise((resolve, reject) => {
-          ffmpeg(savedFile)
-            .setStartTime(0)
-            .setDuration(6)
-            .outputOptions([
-              "-y",
-              "-c:v copy",
-              "-c:a copy"
-            ])
-            .save(trimmedFile)
-            .on("end", resolve)
-            .on("error", () => {
-              ffmpeg(savedFile)
-                .setStartTime(0)
-                .setDuration(6)
-                .outputOptions(["-y", "-crf 18", "-preset slow"])
-                .save(trimmedFile)
-                .on("end", resolve)
-                .on("error", reject);
-            });
-        });
-        fileToConvert = trimmedFile;
-      } catch (trimErr) {
-        console.error("Trimming failed, proceeding with original:", trimErr);
-        fileToConvert = savedFile;
-      }
-    }
-
     let converted = null;
     let exifFile = null;
 
     try {
       converted = await toHDSticker(fileToConvert, isVideo);
       exifFile = await addExif(converted, exif);
-
-      await message.sendMessage(
-        fs.readFileSync(exifFile),
-        "sticker",
-        { quoted: message.quoted || message.data }
+      const outBuf = fs.readFileSync(exifFile);
+      console.log(
+        `Sending ${isVideo ? "video" : "image"} sticker: ${Math.round(outBuf.length / 1024)}KB`
       );
+
+      await message.sendMessage(outBuf, "sticker", {
+        quoted: message.quoted || message.data,
+      });
     } catch (err) {
       console.error("HD Sticker generation failed:", err);
       try {
@@ -301,6 +317,7 @@ Module(
           { quoted: message.quoted || message.data }
         );
       } catch (fbErr) {
+        console.error("Fallback sticker generation failed:", fbErr);
         return await message.send("_Failed to generate sticker!_");
       }
     }

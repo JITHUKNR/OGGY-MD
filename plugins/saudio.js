@@ -126,8 +126,68 @@ async function withExif(media, exif) {
   }
 }
 
+const MAX_ANIM_WEBP_BYTES = 480 * 1024;
+const VIDEO_WEBP_PROFILES = [
+  { duration: 5, size: 512, fps: 12, q: 50 },
+  { duration: 5, size: 512, fps: 10, q: 35 },
+  { duration: 4, size: 384, fps: 10, q: 30 },
+  { duration: 3, size: 320, fps: 8, q: 25 },
+  { duration: 2, size: 256, fps: 6, q: 20 },
+];
+
+async function encodeVideoSticker(file) {
+  const outPath = getTempPath(`saudio_stk_${Date.now()}.webp`);
+  let lastErr = null;
+  for (const p of VIDEO_WEBP_PROFILES) {
+    try {
+      await runFfmpeg(
+        ffmpeg(file)
+          .setStartTime(0)
+          .setDuration(p.duration)
+          .videoFilters([
+            `scale=${p.size}:${p.size}:flags=lanczos:force_original_aspect_ratio=decrease`,
+            `pad=${p.size}:${p.size}:(ow-iw)/2:(oh-ih)/2:color=#00000000`,
+            "format=yuva420p",
+            `fps=${p.fps}`,
+          ])
+          .outputOptions([
+            "-vcodec",
+            "libwebp",
+            "-lossless",
+            "0",
+            "-compression_level",
+            "4",
+            "-q:v",
+            String(p.q),
+            "-loop",
+            "0",
+            "-preset",
+            "default",
+            "-an",
+            "-f",
+            "webp",
+          ]),
+        outPath
+      );
+      const bytes = fs.existsSync(outPath) ? fs.statSync(outPath).size : 0;
+      console.log(
+        `saudio video sticker (${p.size}px ${p.fps}fps q${p.q} ${p.duration}s): ${Math.round(bytes / 1024)}KB`
+      );
+      if (bytes > 0 && bytes <= MAX_ANIM_WEBP_BYTES) return outPath;
+    } catch (err) {
+      lastErr = err;
+      console.error("saudio video sticker pass failed:", err.message);
+    }
+  }
+  if (fs.existsSync(outPath) && fs.statSync(outPath).size > 0) return outPath;
+  throw lastErr || new Error("Video sticker conversion failed");
+}
+
 async function toStickerBuffer(file, kind, exif) {
-  const webp = await sticker(file, kind === "video" ? "video" : "image");
+  const webp =
+    kind === "video"
+      ? await encodeVideoSticker(file)
+      : await sticker(file, "image");
   try {
     return await withExif(webp, exif);
   } finally {
