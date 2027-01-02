@@ -203,6 +203,186 @@ const searchAndFetchSaavn = async (query) => {
   };
 };
 
+// --- Song Search List Cache (10 min TTL) ---
+const SONG_LIST_TTL_MS = 10 * 60 * 1000;
+const SONG_LIST_NO_REPLY_TTL_MS = 90 * 1000;
+const songListByMsgId = new Map();
+const latestSongListByChat = new Map();
+
+const pruneSongCache = () => {
+  const now = Date.now();
+  for (const [k, v] of songListByMsgId.entries()) {
+    if (now - v.createdAt > SONG_LIST_TTL_MS) songListByMsgId.delete(k);
+  }
+  for (const [k, v] of latestSongListByChat.entries()) {
+    if (now - v.createdAt > SONG_LIST_NO_REPLY_TTL_MS) latestSongListByChat.delete(k);
+  }
+};
+
+const formatDuration = (sec) => {
+  const n = Math.floor(Number(sec) || 0);
+  if (!n || n <= 0) return "";
+  const m = Math.floor(n / 60);
+  const s = n % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+};
+
+const searchSaavnList = async (query, maxItems = 6) => {
+  const apiUrl = `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(query)}&limit=10`;
+  const res = await axios.get(apiUrl, {
+    timeout: 12000,
+    headers: { "User-Agent": "Mozilla/5.0" },
+  });
+  const results = res.data?.data?.results;
+  if (!res.data?.success || !Array.isArray(results)) return [];
+
+  const userAskedVariant = SKIP_VARIANT_REGEX.test(query);
+  const seen = new Set();
+  const mapped = [];
+  for (const s of results) {
+    const title = decodeEntities(s.name).trim();
+    const artists = (s.artists?.primary || [])
+      .map((a) => decodeEntities(a.name).trim())
+      .filter(Boolean)
+      .join(", ");
+    const dls = Array.isArray(s.downloadUrl) ? s.downloadUrl : [];
+    const chosen =
+      dls.find((d) => String(d.quality || "").includes("160")) ||
+      dls[dls.length - 1];
+    if (!title || !chosen?.url) continue;
+    const dedup = `${title.toLowerCase()}|${artists.toLowerCase()}|${s.duration || 0}`;
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    const lang = String(s.language || "").toLowerCase();
+    const isVariant = SKIP_VARIANT_REGEX.test(title) || lang === "instrumental";
+    mapped.push({
+      source: "saavn",
+      title,
+      author: artists,
+      duration: formatDuration(s.duration),
+      url: chosen.url,
+      isVariant,
+    });
+  }
+
+  if (!userAskedVariant) {
+    const clean = mapped.filter((x) => !x.isVariant);
+    const rest = mapped.filter((x) => x.isVariant);
+    return [...clean, ...rest].slice(0, maxItems);
+  }
+  return mapped.slice(0, maxItems);
+};
+
+const searchYtList = async (query, maxItems = 5) => {
+  try {
+    const results = await searchYoutube(query, maxItems);
+    if (Array.isArray(results) && results.length > 0) {
+      return results.slice(0, maxItems).map((v) => ({
+        source: "yt",
+        title: String(v.title || "YouTube Audio").trim(),
+        author: String(v.channel?.name || v.author?.name || "").trim(),
+        duration: v.durationFormatted || formatDuration(v.duration),
+        url: v.url,
+      }));
+    }
+  } catch (e) {
+    console.error("[SongList searchYoutube]", e?.message || e);
+  }
+
+  try {
+    const { stdout } = await runExecFile(
+      "yt-dlp",
+      [
+        "--flat-playlist",
+        "--no-warnings",
+        "--print",
+        "%(title)s\t%(uploader)s\t%(duration)s\t%(url)s",
+        `ytsearch${maxItems}:${query}`,
+      ],
+      20000
+    );
+    return stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [title, author, dur, url] = line.split("\t");
+        const fullUrl =
+          url && /^https?:\/\//.test(url)
+            ? url
+            : url
+              ? `https://www.youtube.com/watch?v=${url}`
+              : "";
+        return {
+          source: "yt",
+          title: (title || "YouTube Audio").trim(),
+          author: (author || "").trim(),
+          duration: formatDuration(dur),
+          url: fullUrl,
+        };
+      })
+      .filter((x) => x.url)
+      .slice(0, maxItems);
+  } catch (e) {
+    console.error("[SongList yt-dlp]", e?.message || e);
+    return [];
+  }
+};
+
+const downloadSongItem = async ({ message, item, tempFiles }) => {
+  if (item.source === "saavn") {
+    const audioRes = await axios.get(item.url, {
+      responseType: "arraybuffer",
+      timeout: 25000,
+      maxContentLength: 25 * 1024 * 1024,
+      headers: { "User-Agent": "Mozilla/5.0" },
+    });
+    await sendPlayableAudio({
+      message,
+      buffer: Buffer.from(audioRes.data),
+      mimetype: "audio/mp4",
+      title: item.title,
+      author: item.author,
+      engineName: "JioSaavn-List",
+      tempFiles,
+    });
+    return;
+  }
+
+  // YouTube item
+  let sent = false;
+  try {
+    const result = await downloadAudio(item.url);
+    if (result?.path) tempFiles.push(result.path);
+    await sendPlayableAudio({
+      message,
+      inputPath: result.path,
+      mimetype: "audio/mp4",
+      title: result.title || item.title,
+      author: result?.info?.channel?.name || item.author,
+      engineName: "utils/yt.js-List",
+      tempFiles,
+    });
+    sent = true;
+  } catch (ytErr) {
+    console.error("[SongList utils/yt.js]", ytErr?.message || ytErr);
+  }
+
+  if (!sent) {
+    const ytdlp = await downloadWithYtDlpAudio(item.url);
+    tempFiles.push(ytdlp.filePath);
+    await sendPlayableAudio({
+      message,
+      inputPath: ytdlp.filePath,
+      mimetype: ytdlp.mimetype,
+      title: ytdlp.title || item.title,
+      author: ytdlp.author || item.author,
+      engineName: "yt-dlp-List",
+      tempFiles,
+    });
+  }
+};
+
 // --- Engine 3: yt-dlp (safe execFile, no shell interpolation) ---
 const downloadWithYtDlpAudio = async (targetOrQuery) => {
   const isUrl = /^https?:\/\//i.test(targetOrQuery);
@@ -348,8 +528,70 @@ Module(
       return await sendUniversalMenu(message);
     }
 
-    const waitMsg = await message.sendReply("🎶 *Downloading high-quality audio...*");
     const directUrl = normalizeShortUrl(extractUrl(query));
+
+    // --- Interactive numbered search list for `song <song name>` ---
+    if (cmd === "song" && !directUrl) {
+      const searchMsg = await message.sendReply(`🔍 *Searching songs for:* _${query}_...`);
+      try {
+        pruneSongCache();
+        let saavnItems = [];
+        try {
+          saavnItems = await searchSaavnList(query, 6);
+        } catch (sErr) {
+          console.error("[SongList JioSaavn]", sErr?.message || sErr);
+        }
+
+        const cleanSaavnCount = saavnItems.filter((x) => !x.isVariant).length;
+        let ytItems = [];
+        if (cleanSaavnCount < 3) {
+          ytItems = await searchYtList(query, 4);
+        }
+
+        const items = [...saavnItems.slice(0, 6), ...ytItems].slice(0, 8);
+        if (items.length === 0) {
+          await safeDeleteMsg(message, searchMsg);
+          return await message.sendReply(`❌ *No songs found for:* _${query}_`);
+        }
+
+        const lines = items.map((item, idx) => {
+          const icon = item.source === "saavn" ? "🎵" : "▶️";
+          const artistPart = item.author ? ` — _${item.author}_` : "";
+          const durPart = item.duration ? ` \`(${item.duration})\`` : "";
+          return `┃ *${idx + 1}.* ${icon} ${item.title}${artistPart}${durPart}`;
+        });
+
+        const listText =
+          `╭━━━〔 🎶 *OGGY-MD SONG LIST* 〕━━━╮\n` +
+          `┃ 🔍 *Search:* ${query}\n` +
+          `┃\n` +
+          `${lines.join("\n")}\n` +
+          `┃\n` +
+          `┃ 💡 _Reply with a number (1–${items.length}) to download!_\n` +
+          `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`;
+
+        const sentList = await message.sendReply(listText);
+        await safeDeleteMsg(message, searchMsg);
+
+        const entry = {
+          items,
+          createdAt: Date.now(),
+          chatJid: message.jid,
+        };
+        if (sentList?.key?.id) {
+          songListByMsgId.set(sentList.key.id, entry);
+        }
+        latestSongListByChat.set(message.jid, entry);
+        console.log(`[SongList] Sent ${items.length} results for "${query}" | msgId=${sentList?.key?.id || "none"}`);
+        return;
+      } catch (listErr) {
+        console.error("[SongList Error]", listErr?.message || listErr);
+        await safeDeleteMsg(message, searchMsg);
+        return await message.sendReply(`❌ *Song search failed.* Please try again.`);
+      }
+    }
+
+    const waitMsg = await message.sendReply("🎶 *Downloading high-quality audio...*");
     let tempFiles = [];
 
     try {
@@ -504,6 +746,60 @@ Module(
       await safeDeleteMsg(message, waitMsg);
     } finally {
       safeDeleteFile(tempFile);
+    }
+  }
+);
+
+// --- 3. SONG LIST NUMBER SELECTION LISTENER ---
+Module(
+  {
+    on: "text",
+    fromMe: isFromMe,
+  },
+  async (message) => {
+    try {
+      if (message.fromBot) return;
+      const rawText = (message.message || "").trim();
+      if (!/^\d{1,2}$/.test(rawText)) return;
+
+      pruneSongCache();
+      const index = parseInt(rawText, 10) - 1;
+      if (index < 0) return;
+
+      const replyId = message.reply_message?.id;
+      let entry = null;
+      let matchedByChatOnly = false;
+
+      if (replyId && songListByMsgId.has(replyId)) {
+        entry = songListByMsgId.get(replyId);
+      } else if (replyId && message.reply_message?.text?.includes("OGGY-MD SONG LIST")) {
+        return;
+      } else if (!replyId && latestSongListByChat.has(message.jid)) {
+        entry = latestSongListByChat.get(message.jid);
+        matchedByChatOnly = true;
+      }
+
+      if (!entry || index >= entry.items.length) return;
+      if (matchedByChatOnly) {
+        latestSongListByChat.delete(message.jid);
+      }
+
+      const item = entry.items[index];
+      const waitMsg = await message.sendReply(`🎶 *Downloading:* _${item.title}_...`);
+      const tempFiles = [];
+
+      try {
+        await downloadSongItem({ message, item, tempFiles });
+        await safeDeleteMsg(message, waitMsg);
+      } catch (dlErr) {
+        console.error("[SongList Download]", dlErr?.message || dlErr);
+        await message.sendReply(`❌ *Download failed for:* _${item.title}_. Please try another number.`);
+        await safeDeleteMsg(message, waitMsg);
+      } finally {
+        for (const f of tempFiles) safeDeleteFile(f);
+      }
+    } catch (err) {
+      console.error("[SongList Listener]", err?.message || err);
     }
   }
 );
