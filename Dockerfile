@@ -1,11 +1,15 @@
 FROM node:22-alpine
 RUN apk add --no-cache \
     git \
+    curl \
+    ca-certificates \
     ffmpeg \
     libwebp-tools \
     python3 \
     make \
-    g++
+    g++ \
+ && curl -sSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp" -o /usr/local/bin/yt-dlp \
+ && chmod a+rx /usr/local/bin/yt-dlp
 WORKDIR /rgnk
 COPY . .
 RUN mkdir -p temp

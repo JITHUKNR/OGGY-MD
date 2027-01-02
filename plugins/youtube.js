@@ -2,13 +2,30 @@ const { Module } = require("../main");
 const botConfig = require("../config");
 const axios = require("axios");
 const fs = require("fs");
+const { execFile } = require("child_process");
+const { getTempPath } = require("../core/helpers");
 const { downloadAudio, convertM4aToMp3, searchYoutube } = require("./utils/yt");
 
 const isFromMe = botConfig.MODE === "public" ? false : true;
 
-// Supports Standard links, Mobile links, Music, Shorts, and Live URLs anywhere in text
 const YT_REGEX = /(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube(?:-nocookie)?\.com\/(?:watch\?v=|shorts\/|live\/|embed\/)|youtu\.be\/)[\w-]+(?:\S+)?/i;
 const OTHER_PLATFORM_REGEX = /(?:https?:\/\/)?(?:www\.|m\.)?(?:instagram\.com|instagr\.am|facebook\.com|fb\.watch|fb\.com|tiktok\.com|twitter\.com|x\.com|snapchat\.com|spotify\.com|pinterest\.com|pin\.it|threads\.net|mediafire\.com|mega\.nz|sfile\.mobi)/i;
+
+const SKIP_VARIANT_REGEX = /\b(karaoke|instrumental|8d audio|sped up|slowed|reverb|cover|tribute|lo-?fi|ringtone)\b/i;
+
+const decodeEntities = (str) =>
+  String(str || "")
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">");
+
+const sanitizeFileName = (name) =>
+  String(name || "audio")
+    .replace(/[\\/:*?"<>|]+/g, "")
+    .trim()
+    .slice(0, 80) || "audio";
 
 const extractUrl = (text) => {
   if (!text) return null;
@@ -51,6 +68,170 @@ const safeDeleteMsg = async (message, waitMsg) => {
   } catch (e) {}
 };
 
+const runExecFile = (bin, args, timeoutMs = 45000) =>
+  new Promise((resolve, reject) => {
+    execFile(bin, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        err.stderr = stderr;
+        return reject(err);
+      }
+      resolve({ stdout: String(stdout || ""), stderr: String(stderr || "") });
+    });
+  });
+
+// --- Engine 1: JioSaavn (saavn.sumit.co) - fast direct CDN, zero YouTube bot blocks ---
+const searchAndFetchSaavn = async (query) => {
+  const apiUrl = `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(query)}&limit=6`;
+  const res = await axios.get(apiUrl, {
+    timeout: 12000,
+    headers: { "User-Agent": "Mozilla/5.0" },
+  });
+  const results = res.data?.data?.results;
+  if (!res.data?.success || !Array.isArray(results) || results.length === 0) {
+    return null;
+  }
+
+  const userAskedVariant = SKIP_VARIANT_REGEX.test(query);
+  const pick =
+    (!userAskedVariant &&
+      results.find((s) => {
+        const title = decodeEntities(s.name);
+        const lang = String(s.language || "").toLowerCase();
+        return !SKIP_VARIANT_REGEX.test(title) && lang !== "instrumental";
+      })) ||
+    null;
+
+  if (!pick) return null;
+
+  const dls = Array.isArray(pick.downloadUrl) ? pick.downloadUrl : [];
+  const chosen =
+    dls.find((d) => String(d.quality || "").includes("160")) ||
+    dls[dls.length - 1];
+  if (!chosen?.url) return null;
+
+  const audioRes = await axios.get(chosen.url, {
+    responseType: "arraybuffer",
+    timeout: 25000,
+    maxContentLength: 25 * 1024 * 1024,
+    headers: { "User-Agent": "Mozilla/5.0" },
+  });
+
+  const title = decodeEntities(pick.name) || "Song";
+  const artists = (pick.artists?.primary || [])
+    .map((a) => decodeEntities(a.name))
+    .filter(Boolean)
+    .join(", ");
+  const imgs = Array.isArray(pick.image) ? pick.image : [];
+  const thumbnail = imgs[imgs.length - 1]?.url || "";
+
+  return {
+    buffer: Buffer.from(audioRes.data),
+    mimetype: "audio/mp4",
+    ext: "m4a",
+    title,
+    author: artists || "🎧 OGGY-MD MUSIC ENGINE",
+    thumbnail,
+  };
+};
+
+// --- Engine 3: yt-dlp (safe execFile, no shell interpolation) ---
+const downloadWithYtDlpAudio = async (targetOrQuery) => {
+  const isUrl = /^https?:\/\//i.test(targetOrQuery);
+  const target = isUrl ? targetOrQuery : `ytsearch1:${targetOrQuery}`;
+  const outTemplate = getTempPath(`ytdlp_a_${Date.now()}.%(ext)s`);
+
+  const metaArgs = [
+    "--no-playlist",
+    "--no-warnings",
+    "--print",
+    "%(title)s\t%(uploader)s\t%(thumbnail)s\t%(webpage_url)s",
+    target,
+  ];
+  let title = "YouTube Song";
+  let author = "🎧 OGGY-MD MUSIC ENGINE";
+  let thumbnail = "";
+  let resolvedTarget = target;
+
+  try {
+    const { stdout } = await runExecFile("yt-dlp", metaArgs, 25000);
+    const firstLine = stdout.split(/\r?\n/).find(Boolean);
+    if (firstLine) {
+      const parts = firstLine.split("\t");
+      if (parts[0]) title = parts[0].trim();
+      if (parts[1]) author = parts[1].trim();
+      if (parts[2] && /^https?:\/\//.test(parts[2])) thumbnail = parts[2].trim();
+      if (parts[3] && /^https?:\/\//.test(parts[3])) resolvedTarget = parts[3].trim();
+    }
+  } catch (metaErr) {
+    console.error("[yt-dlp meta]", metaErr?.stderr?.slice?.(0, 200) || metaErr?.message);
+  }
+
+  const dlArgs = [
+    "--no-playlist",
+    "--no-warnings",
+    "--max-filesize",
+    "25M",
+    "-f",
+    "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
+    "--print",
+    "after_move:filepath",
+    "-o",
+    outTemplate,
+    resolvedTarget,
+  ];
+  const { stdout } = await runExecFile("yt-dlp", dlArgs, 55000);
+  const filePath = stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && fs.existsSync(l))
+    .pop();
+
+  if (!filePath) throw new Error("yt-dlp did not produce an audio file");
+
+  const isMp3 = filePath.toLowerCase().endsWith(".mp3");
+  const isM4a = filePath.toLowerCase().endsWith(".m4a");
+  return {
+    filePath,
+    mimetype: isMp3 ? "audio/mpeg" : isM4a ? "audio/mp4" : "audio/webm",
+    ext: isMp3 ? "mp3" : isM4a ? "m4a" : "webm",
+    title,
+    author,
+    thumbnail,
+  };
+};
+
+const downloadWithYtDlpVideo = async (targetOrQuery) => {
+  const isUrl = /^https?:\/\//i.test(targetOrQuery);
+  const target = isUrl ? targetOrQuery : `ytsearch1:${targetOrQuery}`;
+  const outTemplate = getTempPath(`ytdlp_v_${Date.now()}.%(ext)s`);
+
+  const dlArgs = [
+    "--no-playlist",
+    "--no-warnings",
+    "--max-filesize",
+    "45M",
+    "-f",
+    "best[height<=720][ext=mp4]/best[ext=mp4]/best",
+    "--print",
+    "title",
+    "--print",
+    "after_move:filepath",
+    "-o",
+    outTemplate,
+    target,
+  ];
+  const { stdout } = await runExecFile("yt-dlp", dlArgs, 65000);
+  const lines = stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const filePath = lines.reverse().find((l) => fs.existsSync(l));
+  const title = lines.find((l) => l !== filePath) || "YouTube Video";
+
+  if (!filePath) throw new Error("yt-dlp did not produce a video file");
+  return { filePath, title };
+};
+
 // --- UNIVERSAL MENU GENERATOR ---
 const sendUniversalMenu = async (message) => {
   return await message.sendReply(
@@ -74,7 +255,7 @@ Module(
   {
     pattern: "([Ss][Oo][Nn][Gg]|[Pp][Ll][Aa][Yy]|[Yy][Tt]|[Yy][Tt][Mm][Pp]3|[Mm][Pp]3|[Yy][Tt][Aa])(?:\\s+(.*))?$",
     fromMe: isFromMe,
-    desc: "Download high quality YouTube Audio",
+    desc: "Download high quality Audio / Songs",
     usage: "play <song name or link>",
     use: "download",
   },
@@ -85,7 +266,6 @@ Module(
       query = getReplyText(message).trim();
     }
 
-    // CLASH PREVENTION: Ignore links from other platforms!
     if (OTHER_PLATFORM_REGEX.test(query)) {
       return;
     }
@@ -93,69 +273,132 @@ Module(
     if (!query) {
       if (["yt", "yta", "ytmp3"].includes(cmd)) {
         return await message.sendReply(
-          `🎧 *OGGY-MD YOUTUBE AUDIO*\n\n📌 *Usage:*\n• \`play <song name>\`\n• \`yt <link>\``
+          `🎧 *OGGY-MD MUSIC*\n\n📌 *Usage:*\n• \`play <song name>\`\n• \`yt <link>\``
         );
       }
       return await sendUniversalMenu(message);
     }
 
     const waitMsg = await message.sendReply("🎶 *Downloading high-quality audio...*");
-    let rawAudioPath = null;
-    let mp3Path = null;
+    const directUrl = normalizeShortUrl(extractUrl(query));
+    let tempFiles = [];
 
     try {
-      let targetUrl = normalizeShortUrl(extractUrl(query));
-      let title = "YouTube Song";
-      let author = "🎧 OGGY-MD MUSIC ENGINE";
-      let thumbnail = "";
-
-      // Engine 1: Built-in utils/yt.js (same engine as autodl.js)
       let sent = false;
-      try {
-        if (!targetUrl) {
-          const results = await searchYoutube(query, 1);
-          if (results && results.length > 0) {
-            targetUrl = results[0].url;
-            title = results[0].title || title;
+
+      // Engine 1: JioSaavn (for song-name queries — fast direct CDN, avoids YT blocks)
+      if (!directUrl) {
+        try {
+          const saavn = await searchAndFetchSaavn(query);
+          if (saavn && saavn.buffer?.length > 0) {
+            await message.client.sendMessage(
+              message.jid,
+              {
+                audio: saavn.buffer,
+                mimetype: saavn.mimetype,
+                fileName: `${sanitizeFileName(saavn.title)}.${saavn.ext}`,
+                contextInfo: {
+                  externalAdReply: {
+                    title: saavn.title,
+                    body: saavn.author,
+                    thumbnailUrl: saavn.thumbnail,
+                    mediaType: 2,
+                    renderLargerThumbnail: true,
+                  },
+                },
+              },
+              { quoted: message.data }
+            );
+            console.log(`[Play] Sent via JioSaavn: ${saavn.title} (${Math.round(saavn.buffer.length / 1024)}KB)`);
+            sent = true;
           }
+        } catch (saavnErr) {
+          console.error("[Play JioSaavn]", saavnErr?.message || saavnErr);
         }
+      }
 
-        if (targetUrl) {
-          const result = await downloadAudio(targetUrl);
-          rawAudioPath = result.path;
-          title = result.title || title;
-          author = result?.info?.channel?.name || author;
-          thumbnail = result?.info?.thumbnail || "";
+      // Engine 2: Built-in utils/yt.js
+      if (!sent) {
+        try {
+          let targetUrl = directUrl;
+          let title = "YouTube Song";
+          let author = "🎧 OGGY-MD MUSIC ENGINE";
+          let thumbnail = "";
 
-          try {
-            mp3Path = await convertM4aToMp3(rawAudioPath, {
-              title,
-              artist: author,
-              thumbnail,
-            });
-          } catch (convErr) {
-            console.error("[YT Audio Convert]", convErr?.message || convErr);
-            mp3Path = null;
+          if (!targetUrl) {
+            const results = await searchYoutube(query, 1);
+            if (results && results.length > 0) {
+              targetUrl = results[0].url;
+              title = results[0].title || title;
+            }
           }
 
-          if (mp3Path && mp3Path !== rawAudioPath) {
-            safeDeleteFile(rawAudioPath);
-            rawAudioPath = null;
+          if (targetUrl) {
+            const result = await downloadAudio(targetUrl);
+            if (result?.path) tempFiles.push(result.path);
+            title = result.title || title;
+            author = result?.info?.channel?.name || author;
+            thumbnail = result?.info?.thumbnail || "";
+
+            let finalPath = result.path;
+            try {
+              const mp3Path = await convertM4aToMp3(result.path, {
+                title,
+                artist: author,
+                thumbnail,
+              });
+              if (mp3Path) {
+                tempFiles.push(mp3Path);
+                finalPath = mp3Path;
+              }
+            } catch (convErr) {
+              console.error("[Play YT Convert]", convErr?.message || convErr);
+            }
+
+            const isMp3 = finalPath.toLowerCase().endsWith(".mp3");
+            await message.client.sendMessage(
+              message.jid,
+              {
+                audio: fs.readFileSync(finalPath),
+                mimetype: isMp3 ? "audio/mpeg" : "audio/mp4",
+                fileName: `${sanitizeFileName(title)}.${isMp3 ? "mp3" : "m4a"}`,
+                contextInfo: {
+                  externalAdReply: {
+                    title,
+                    body: author,
+                    thumbnailUrl: thumbnail,
+                    mediaType: 2,
+                    renderLargerThumbnail: true,
+                  },
+                },
+              },
+              { quoted: message.data }
+            );
+            console.log(`[Play] Sent via utils/yt.js: ${title}`);
+            sent = true;
           }
-          const finalPath = mp3Path || rawAudioPath;
-          const isMp3 = finalPath.toLowerCase().endsWith(".mp3");
+        } catch (ytErr) {
+          console.error("[Play utils/yt.js]", ytErr?.message || ytErr);
+        }
+      }
+
+      // Engine 3: yt-dlp (handles YouTube links, English pop, covers, remixes)
+      if (!sent) {
+        try {
+          const ytdlp = await downloadWithYtDlpAudio(directUrl || query);
+          tempFiles.push(ytdlp.filePath);
 
           await message.client.sendMessage(
             message.jid,
             {
-              audio: fs.readFileSync(finalPath),
-              mimetype: isMp3 ? "audio/mpeg" : "audio/mp4",
-              fileName: `${title}.${isMp3 ? "mp3" : "m4a"}`,
+              audio: fs.readFileSync(ytdlp.filePath),
+              mimetype: ytdlp.mimetype,
+              fileName: `${sanitizeFileName(ytdlp.title)}.${ytdlp.ext}`,
               contextInfo: {
                 externalAdReply: {
-                  title,
-                  body: author,
-                  thumbnailUrl: thumbnail,
+                  title: ytdlp.title,
+                  body: ytdlp.author,
+                  thumbnailUrl: ytdlp.thumbnail,
                   mediaType: 2,
                   renderLargerThumbnail: true,
                 },
@@ -163,67 +406,24 @@ Module(
             },
             { quoted: message.data }
           );
+          console.log(`[Play] Sent via yt-dlp: ${ytdlp.title}`);
           sent = true;
-        } else {
-          console.error("[YT Audio Primary] No search results for:", query);
+        } catch (dlErr) {
+          console.error("[Play yt-dlp]", dlErr?.stderr?.slice?.(0, 250) || dlErr?.message || dlErr);
         }
-      } catch (primaryErr) {
-        console.error("[YT Audio Primary]", primaryErr?.message || primaryErr);
-      } finally {
-        safeDeleteFile(rawAudioPath);
-        safeDeleteFile(mp3Path);
-        rawAudioPath = null;
-        mp3Path = null;
       }
 
-      // Engine 2 (Backup): api-faa.my.id
       if (!sent) {
-        const directUrl = normalizeShortUrl(extractUrl(query));
-        const apiEndpoint = directUrl
-          ? `https://api-faa.my.id/faa/ytmp3?url=${encodeURIComponent(directUrl)}`
-          : `https://api-faa.my.id/faa/ytplay?query=${encodeURIComponent(query)}`;
-
-        const apiRes = await axios.get(apiEndpoint, { timeout: 12000 });
-        const apiData = apiRes.data;
-
-        if (!apiData || !apiData.status || !apiData.result?.mp3) {
-          throw new Error("All audio engines failed");
-        }
-
-        const {
-          title: apiTitle,
-          author: apiAuthor,
-          thumbnail: apiThumb,
-          mp3: apiMp3,
-        } = apiData.result;
-
-        await message.client.sendMessage(
-          message.jid,
-          {
-            audio: { url: apiMp3 },
-            mimetype: "audio/mpeg",
-            fileName: `${apiTitle || "Song"}.mp3`,
-            contextInfo: {
-              externalAdReply: {
-                title: apiTitle || "YouTube Song",
-                body: apiAuthor || "⚡ OGGY-MD SYSTEM",
-                thumbnailUrl: apiThumb || "",
-                mediaType: 2,
-                renderLargerThumbnail: true,
-              },
-            },
-          },
-          { quoted: message.data }
-        );
+        throw new Error("All audio engines failed");
       }
 
       await safeDeleteMsg(message, waitMsg);
     } catch (err) {
       console.error("[YT Audio Error]", err?.message || err);
-      safeDeleteFile(rawAudioPath);
-      safeDeleteFile(mp3Path);
       await message.sendReply(`❌ *Audio Download Failed:* Please check the song name/link or try again.`);
       await safeDeleteMsg(message, waitMsg);
+    } finally {
+      for (const f of tempFiles) safeDeleteFile(f);
     }
   }
 );
@@ -244,7 +444,6 @@ Module(
       query = getReplyText(message).trim();
     }
 
-    // CLASH PREVENTION: Ignore links from other platforms!
     if (OTHER_PLATFORM_REGEX.test(query)) {
       return;
     }
@@ -259,66 +458,31 @@ Module(
     }
 
     const waitMsg = await message.sendReply("🎥 *Downloading high-quality video...*");
+    let tempFile = null;
 
     try {
-      let videoUrl = normalizeShortUrl(extractUrl(query));
-      let videoTitle = "YouTube Video";
-
-      if (!videoUrl) {
-        try {
-          const results = await searchYoutube(query, 1);
-          if (results && results.length > 0) {
-            videoUrl = results[0].url;
-            videoTitle = results[0].title || videoTitle;
-          }
-        } catch (searchErr) {
-          console.error("[YT Video Search]", searchErr?.message || searchErr);
-        }
-      }
-
-      if (!videoUrl) {
-        const search = await axios.get(
-          `https://api-faa.my.id/faa/youtube?q=${encodeURIComponent(query)}`,
-          { timeout: 12000 }
-        );
-        if (!search.data || !search.data.status || !search.data.result?.length) {
-          await safeDeleteMsg(message, waitMsg);
-          return await message.sendReply("❌ No video found for your query.");
-        }
-
-        videoUrl = search.data.result[0].link;
-        videoTitle = search.data.result[0].title || videoTitle;
-      }
-
-      const videoRes = await axios.get(
-        `https://api-faa.my.id/faa/ytmp4?url=${encodeURIComponent(videoUrl)}`,
-        { timeout: 20000 }
-      );
-      const videoData = videoRes.data;
-
-      if (!videoData || !videoData.status || !videoData.result?.download_url) {
-        throw new Error("Video API failed");
-      }
-
-      if (videoData.result.title) {
-        videoTitle = videoData.result.title;
-      }
+      const videoUrl = normalizeShortUrl(extractUrl(query));
+      const ytdlp = await downloadWithYtDlpVideo(videoUrl || query);
+      tempFile = ytdlp.filePath;
 
       await message.client.sendMessage(
         message.jid,
         {
-          video: { url: videoData.result.download_url },
+          video: fs.readFileSync(tempFile),
           mimetype: "video/mp4",
-          caption: `🎬 *${videoTitle}*\n\n⚡ *Powered by OGGY-MD*`,
+          caption: `🎬 *${ytdlp.title}*\n\n⚡ *Powered by OGGY-MD*`,
         },
         { quoted: message.data }
       );
 
+      console.log(`[Video] Sent via yt-dlp: ${ytdlp.title}`);
       await safeDeleteMsg(message, waitMsg);
     } catch (err) {
-      console.error("[YT Video Error]", err?.message || err);
+      console.error("[YT Video Error]", err?.stderr?.slice?.(0, 250) || err?.message || err);
       await message.sendReply(`❌ *Video Download Failed:* Please check the link or try again.`);
       await safeDeleteMsg(message, waitMsg);
+    } finally {
+      safeDeleteFile(tempFile);
     }
   }
 );
