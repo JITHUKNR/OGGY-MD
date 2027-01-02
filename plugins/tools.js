@@ -15,65 +15,123 @@ function toUrlEncoded(obj) {
 // ==========================================
 Module(
   {
-    pattern: "true ?(.*)",
+    pattern: "[Tt][Rr][Uu][Ee](?:\\s+(.*))?$",
     fromMe: fromMe,
     desc: "Search caller details via Truecaller",
-    usage: ".true <number> or reply to a message with .true",
+    usage: "true <number> or reply to a message with true",
     use: "search",
   },
   async (message, match) => {
-    let num = match[1];
+    let num = match[1] ? match[1].trim() : "";
 
-    // If user replies to a message, get number from replied user
+    // If user replies to a message, extract phone number (skip opaque @lid JIDs)
     if (!num && message.reply_message) {
-      num = message.reply_message.jid ? message.reply_message.jid.split("@")[0] : "";
+      const repJid = message.reply_message.jid || "";
+      if (repJid && !repJid.includes("@lid")) {
+        num = repJid.split("@")[0];
+      }
     }
 
     if (!num) {
       return await message.sendReply(
-        "_*Please provide a phone number!*_\n_Example: .true 9876543210 or reply to someone's message with .true_"
+        "_*Please provide a phone number!*_\n_Example: `true 9876543210` or reply to a message with `true`_"
       );
     }
 
     // Clean number (remove +, spaces, hyphens)
     let cleanNum = num.replace(/[^0-9]/g, "");
+    if (cleanNum.length < 7 || cleanNum.length > 15) {
+      return await message.sendReply("_*Invalid phone number!*_\n_Example: `true 9876543210`_");
+    }
 
     // If 10 digits (Standard Indian format), prefix 91
     if (cleanNum.length === 10) cleanNum = "91" + cleanNum;
+    const countryCode = cleanNum.startsWith("91") && cleanNum.length === 12 ? "IN" : "US";
+    const nationalNum = cleanNum.startsWith("91") && cleanNum.length === 12 ? cleanNum.slice(2) : cleanNum;
 
     const waitMsg = await message.sendReply("_🔍 Searching Truecaller database..._");
 
-    const apis = [
-      `https://api.guruapi.tech/truecaller?number=${cleanNum}`,
-      `https://api.siputzx.my.id/api/tools/truecaller?number=${cleanNum}`,
-      `https://delirius-apiofc.vercel.app/tools/truecaller?number=${cleanNum}`
-    ];
+    const tcToken = (
+      process.env.TRUECALLER_ID ||
+      process.env.TRUECALLER_TOKEN ||
+      ""
+    ).trim();
+    const customApiUrl = (process.env.TRUECALLER_API_URL || "").trim();
+    const customApiKey = (process.env.TRUECALLER_API_KEY || "").trim();
 
     let resultData = null;
+    let apiError = null;
 
-    for (const url of apis) {
+    if (tcToken) {
       try {
-        const res = await axios.get(url, { timeout: 10000 });
-        const d = res.data?.data || res.data?.result || res.data;
-        if (d && (d.name || d.phones || d.addresses)) {
-          resultData = d;
-          break;
+        const res = await axios.get(
+          "https://search5-noneu.truecaller.com/v2/search",
+          {
+            params: {
+              q: nationalNum,
+              countryCode,
+              type: 4,
+              locAddr: "",
+              placement: "SEARCHRESULTS,HISTORY,DETAILS",
+              encoding: "json",
+            },
+            headers: {
+              Authorization: `Bearer ${tcToken}`,
+              "User-Agent": "Truecaller/11.75.5 (Android;10)",
+              "Accept-Encoding": "gzip",
+            },
+            timeout: 12000,
+          }
+        );
+        const item = res.data?.data?.[0];
+        if (item && (item.name || item.phones || item.addresses)) {
+          resultData = item;
         }
       } catch (e) {
-        continue;
+        apiError = e?.response?.status
+          ? `Truecaller HTTP ${e.response.status}`
+          : e?.message || "request failed";
+        console.error("[Truecaller Official]", apiError);
       }
+    } else if (customApiUrl) {
+      try {
+        const target = customApiUrl.includes("{number}")
+          ? customApiUrl.replace("{number}", encodeURIComponent(cleanNum))
+          : `${customApiUrl}${customApiUrl.includes("?") ? "&" : "?"}number=${encodeURIComponent(cleanNum)}`;
+        const headers = customApiKey
+          ? { Authorization: `Bearer ${customApiKey}`, "x-api-key": customApiKey }
+          : {};
+        const res = await axios.get(target, { headers, timeout: 12000 });
+        const d = res.data?.data?.[0] || res.data?.data || res.data?.result || res.data;
+        if (d && (d.name || d.fullName || d.phones || d.addresses)) {
+          resultData = d;
+        }
+      } catch (e) {
+        apiError = e?.message || "custom API failed";
+        console.error("[Truecaller Custom]", apiError);
+      }
+    } else {
+      return await message.edit(
+        "❌ *Truecaller lookup is not configured.*\n\n" +
+          "💡 _All free public Truecaller APIs are currently offline. Set `TRUECALLER_ID` (your Truecaller installationId) in Railway Variables to enable direct lookups._",
+        message.jid,
+        waitMsg.key
+      );
     }
 
     if (!resultData) {
-      return await message.edit("_No details found for this number!_", message.jid, waitMsg.key);
+      const msg = apiError
+        ? `❌ *Truecaller error:* _${apiError}_\n_Check your \`TRUECALLER_ID\` on Railway or try again later._`
+        : "_No details found for this number!_";
+      return await message.edit(msg, message.jid, waitMsg.key);
     }
 
     const name = resultData.name || resultData.fullName || "Unknown";
-    const altName = resultData.altName || resultData.phones?.[0]?.carrier || "N/A";
     const carrier = resultData.carrier || resultData.phones?.[0]?.carrier || "N/A";
-    const city = resultData.city || resultData.addresses?.[0]?.city || "India";
+    const city = resultData.city || resultData.addresses?.[0]?.city || "N/A";
     const email = resultData.email || resultData.internetAddresses?.[0]?.id || "N/A";
-    const spam = resultData.spamScore ? `⚠️ Spam (${resultData.spamScore} reports)` : "✅ Safe";
+    const spamScore = resultData.spamScore || resultData.phones?.[0]?.spamScore || 0;
+    const spam = spamScore ? `⚠️ Spam (${spamScore} reports)` : "✅ Safe";
 
     let replyText = `╭───〔 *TRUECALLER SEARCH* 〕───\n`;
     replyText += `│ 👤 *Name:* ${name}\n`;
