@@ -95,7 +95,7 @@ async function processSoundCloud(message, targetUrl) {
 // --- 1. COMMAND HANDLER (.sc, .soundcloud) ---
 Module(
   {
-    pattern: "(sc|soundcloud|song|audio|mp3)(?:\\s+(.*))?$",
+    pattern: "^[.]?(sc|soundcloud|song|audio|mp3)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Download High Quality SoundCloud Tracks",
     use: "download",

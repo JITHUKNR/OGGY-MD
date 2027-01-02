@@ -1,28 +1,16 @@
 const { Module } = require("../main");
 const botConfig = require("../config");
 const axios = require("axios");
-const fs = require("fs");
-const { downloadAudio, convertM4aToMp3, searchYoutube } = require("./utils/yt");
 
 const isFromMe = botConfig.MODE === "public" ? false : true;
 
 // Supports Standard links, Mobile links, Music, Shorts, and Live URLs anywhere in text
 const YT_REGEX = /(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube(?:-nocookie)?\.com\/(?:watch\?v=|shorts\/|live\/|embed\/)|youtu\.be\/)[\w-]+(?:\S+)?/i;
-const OTHER_PLATFORM_REGEX = /(?:https?:\/\/)?(?:www\.|m\.)?(?:instagram\.com|instagr\.am|facebook\.com|fb\.watch|fb\.com|tiktok\.com|twitter\.com|x\.com|snapchat\.com|spotify\.com|pinterest\.com|pin\.it|threads\.net|mediafire\.com|mega\.nz|sfile\.mobi)/i;
 
 const extractUrl = (text) => {
   if (!text) return null;
   const match = text.match(YT_REGEX);
   return match ? match[0] : null;
-};
-
-const normalizeShortUrl = (url) => {
-  if (!url) return url;
-  if (url.includes("youtube.com/shorts/")) {
-    const shortId = url.match(/youtube\.com\/shorts\/([A-Za-z0-9_-]+)/)?.[1];
-    if (shortId) return `https://www.youtube.com/watch?v=${shortId}`;
-  }
-  return url;
 };
 
 const getReplyText = (message) => {
@@ -37,20 +25,6 @@ const getReplyText = (message) => {
   );
 };
 
-const safeDeleteFile = (filePath) => {
-  try {
-    if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
-  } catch (e) {}
-};
-
-const safeDeleteMsg = async (message, waitMsg) => {
-  try {
-    if (waitMsg && waitMsg.key) {
-      await message.client.sendMessage(message.jid, { delete: waitMsg.key });
-    }
-  } catch (e) {}
-};
-
 // --- UNIVERSAL MENU GENERATOR ---
 const sendUniversalMenu = async (message) => {
   return await message.sendReply(
@@ -60,10 +34,10 @@ const sendUniversalMenu = async (message) => {
     `┃ Twitter/X, Snapchat, Spotify, Pinterest.\n` +
     `┃\n` +
     `┃ 💡 *How to use:*\n` +
-    `┃ • \`.song <song name>\` - For Audio/Music\n` +
-    `┃ • \`.video <video name/link>\` - For Video\n` +
-    `┃ Or reply to any platform's link with:\n` +
-    `┃ • \`song\` | \`video\` | \`photo\`\n` +
+    `┃ Reply to any platform's link with:\n` +
+    `┃ • \`song\` - For Audio/Music\n` +
+    `┃ • \`video\` - For Video/Reels\n` +
+    `┃ • \`photo\` - For Images/Slides\n` +
     `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`
   );
 };
@@ -71,7 +45,7 @@ const sendUniversalMenu = async (message) => {
 // --- 1. AUDIO / SONG DOWNLOADER (song, play, mp3, ytmp3, yta, yt) ---
 Module(
   {
-    pattern: "(song|play|yt|ytmp3|mp3|yta)(?:\\s+(.*))?$",
+    pattern: "^[.]?(song|play|yt|ytmp3|mp3|yta)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Download high quality YouTube Audio",
     usage: ".song <song name or link>",
@@ -84,123 +58,91 @@ Module(
       query = getReplyText(message).trim();
     }
 
-    // CLASH PREVENTION: Ignore links from other platforms!
-    if (OTHER_PLATFORM_REGEX.test(query)) {
-      return;
+    // 🚨 CLASH PREVENTION: Ignore links from other platforms!
+    if (query.match(/instagram|instagr\.am|fb|facebook|tiktok|twitter|x\.com|snapchat|spotify|pinterest|pin\.it|threads|mediafire|mega|sfile/i)) {
+      return; 
     }
 
     if (!query) {
-      if (["yt", "yta", "ytmp3"].includes(cmd)) {
-        return await message.sendReply(
-          `🎧 *OGGY-MD YOUTUBE AUDIO*\n\n📌 *Usage:*\n• \`.yt <song name>\`\n• \`.yt <link>\``
-        );
+      // Show YT specific menu ONLY if they type .yt or .yta
+      if (['yt', 'yta', 'ytmp3'].includes(cmd)) {
+         return await message.sendReply(`🎧 *OGGY-MD YOUTUBE AUDIO*\n\n📌 *Usage:*\n• \`.yt <song name>\`\n• \`.yt <link>\``);
       }
+      // Otherwise, show the universal menu
       return await sendUniversalMenu(message);
     }
 
     const waitMsg = await message.sendReply("🎶 *Downloading high-quality audio...*");
-    let rawAudioPath = null;
-    let mp3Path = null;
 
     try {
-      let targetUrl = normalizeShortUrl(extractUrl(query));
-      let title = "YouTube Song";
-      let author = "🎧 OGGY-MD MUSIC ENGINE";
-      let thumbnail = "";
+      const audioUrl = extractUrl(query);
 
-      // Engine 1: Built-in utils/yt.js (same engine as autodl.js)
-      let sent = false;
-      try {
-        if (!targetUrl) {
-          const results = await searchYoutube(query, 1);
-          if (results && results.length > 0) {
-            targetUrl = results[0].url;
-            title = results[0].title || title;
-          }
-        }
+      if (audioUrl) {
+        // Direct Link or Shorts Link Download
+        const audioRes = await axios.get(
+          `https://api-faa.my.id/faa/ytmp3?url=${encodeURIComponent(audioUrl)}`,
+          { timeout: 20000 }
+        );
+        const audioData = audioRes.data;
 
-        if (targetUrl) {
-          const result = await downloadAudio(targetUrl);
-          rawAudioPath = result.path;
-          title = result.title || title;
-          author = result?.info?.channel?.name || author;
-          thumbnail = result?.info?.thumbnail || "";
-
-          mp3Path = await convertM4aToMp3(rawAudioPath, {
-            title,
-            artist: author,
-            thumbnail,
-          });
-          if (mp3Path && mp3Path !== rawAudioPath) {
-            safeDeleteFile(rawAudioPath);
-            rawAudioPath = null;
-          }
-          const finalPath = mp3Path || rawAudioPath;
-          const isMp3 = finalPath.toLowerCase().endsWith(".mp3");
-
-          await message.client.sendMessage(
-            message.jid,
-            {
-              audio: fs.readFileSync(finalPath),
-              mimetype: isMp3 ? "audio/mpeg" : "audio/mp4",
-              fileName: `${title}.${isMp3 ? "mp3" : "m4a"}`,
-              contextInfo: {
-                externalAdReply: {
-                  title,
-                  body: author,
-                  thumbnailUrl: thumbnail,
-                  mediaType: 2,
-                  renderLargerThumbnail: true,
-                },
-              },
-            },
-            { quoted: message.data }
-          );
-          sent = true;
-        }
-      } catch (primaryErr) {
-        if (botConfig.DEBUG) {
-          console.error("[YT Audio Primary]", primaryErr?.message || primaryErr);
-        }
-      } finally {
-        safeDeleteFile(rawAudioPath);
-        safeDeleteFile(mp3Path);
-        rawAudioPath = null;
-        mp3Path = null;
-      }
-
-      // Engine 2 (Backup): api-faa.my.id
-      if (!sent) {
-        const directUrl = normalizeShortUrl(extractUrl(query));
-        const apiEndpoint = directUrl
-          ? `https://api-faa.my.id/faa/ytmp3?url=${encodeURIComponent(directUrl)}`
-          : `https://api-faa.my.id/faa/ytplay?query=${encodeURIComponent(query)}`;
-
-        const apiRes = await axios.get(apiEndpoint, { timeout: 20000 });
-        const apiData = apiRes.data;
-
-        if (!apiData || !apiData.status || !apiData.result?.mp3) {
-          throw new Error("All audio engines failed");
+        if (!audioData || !audioData.status || !audioData.result?.mp3) {
+          throw new Error("API failed to fetch audio");
         }
 
         const {
-          title: apiTitle,
-          author: apiAuthor,
-          thumbnail: apiThumb,
-          mp3: apiMp3,
-        } = apiData.result;
+          title: audioTitle,
+          thumbnail: audioThumbnail,
+          mp3: audioMp3,
+        } = audioData.result;
 
         await message.client.sendMessage(
           message.jid,
           {
-            audio: { url: apiMp3 },
+            audio: { url: audioMp3 },
             mimetype: "audio/mpeg",
-            fileName: `${apiTitle || "Song"}.mp3`,
+            fileName: `${audioTitle || "Audio"}.mp3`,
             contextInfo: {
               externalAdReply: {
-                title: apiTitle || "YouTube Song",
-                body: apiAuthor || "⚡ OGGY-MD SYSTEM",
-                thumbnailUrl: apiThumb || "",
+                title: audioTitle || "YouTube Audio",
+                body: "🎧 OGGY-MD MUSIC ENGINE",
+                thumbnailUrl: audioThumbnail || "",
+                mediaType: 2,
+                renderLargerThumbnail: true,
+              },
+            },
+          },
+          { quoted: message.data }
+        );
+      } else {
+        // Search by Song Name and Download
+        const playRes = await axios.get(
+          `https://api-faa.my.id/faa/ytplay?query=${encodeURIComponent(query)}`,
+          { timeout: 20000 }
+        );
+        const playData = playRes.data;
+
+        if (!playData || !playData.status || !playData.result?.mp3) {
+          throw new Error("Song not found");
+        }
+
+        const {
+          title: playTitle,
+          author: playAuthor,
+          thumbnail: playThumbnail,
+          mp3: playMp3,
+        } = playData.result;
+
+        await message.client.sendMessage(
+          message.jid,
+          {
+            audio: { url: playMp3 },
+            mimetype: "audio/mpeg",
+            fileName: `${playTitle || "Song"}.mp3`,
+            contextInfo: {
+              externalAdReply: {
+                title: playTitle || "YouTube Song",
+                body: playAuthor || "⚡ OGGY-MD SYSTEM",
+                thumbnailUrl: playThumbnail || "",
                 mediaType: 2,
                 renderLargerThumbnail: true,
               },
@@ -210,12 +152,14 @@ Module(
         );
       }
 
-      await safeDeleteMsg(message, waitMsg);
+      if (waitMsg && waitMsg.key) {
+        await message.client.sendMessage(message.jid, { delete: waitMsg.key });
+      }
     } catch (err) {
-      safeDeleteFile(rawAudioPath);
-      safeDeleteFile(mp3Path);
-      await message.sendReply(`❌ *Audio Download Failed:* Please check the song name/link or try again.`);
-      await safeDeleteMsg(message, waitMsg);
+      await message.sendReply(`❌ *Audio Download Failed:* Please check the link or try again.`);
+      if (waitMsg && waitMsg.key) {
+        await message.client.sendMessage(message.jid, { delete: waitMsg.key });
+      }
     }
   }
 );
@@ -223,7 +167,7 @@ Module(
 // --- 2. VIDEO / SHORTS DOWNLOADER (video, mp4, ytmp4, ytv) ---
 Module(
   {
-    pattern: "(video|mp4|ytmp4|ytv)(?:\\s+(.*))?$",
+    pattern: "^[.]?(video|mp4|ytmp4|ytv)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Download high quality YouTube Video & Shorts",
     usage: ".video <video name or link>",
@@ -236,16 +180,15 @@ Module(
       query = getReplyText(message).trim();
     }
 
-    // CLASH PREVENTION: Ignore links from other platforms!
-    if (OTHER_PLATFORM_REGEX.test(query)) {
-      return;
+    // 🚨 CLASH PREVENTION: Ignore links from other platforms!
+    if (query.match(/instagram|instagr\.am|fb|facebook|tiktok|twitter|x\.com|snapchat|spotify|pinterest|pin\.it|threads|mediafire|mega|sfile/i)) {
+      return; 
     }
 
     if (!query) {
-      if (["ytv", "ytmp4", "mp4"].includes(cmd)) {
-        return await message.sendReply(
-          `🎬 *OGGY-MD YOUTUBE VIDEO*\n\n📌 *Usage:*\n• \`.ytv <video name>\`\n• \`.ytv <link>\``
-        );
+      // Show YT specific menu ONLY if they type .ytv or .mp4
+      if (['ytv', 'ytmp4', 'mp4'].includes(cmd)) {
+         return await message.sendReply(`🎬 *OGGY-MD YOUTUBE VIDEO*\n\n📌 *Usage:*\n• \`.ytv <video name>\`\n• \`.ytv <link>\``);
       }
       return await sendUniversalMenu(message);
     }
@@ -253,18 +196,8 @@ Module(
     const waitMsg = await message.sendReply("🎥 *Downloading high-quality video...*");
 
     try {
-      let videoUrl = normalizeShortUrl(extractUrl(query));
+      let videoUrl = extractUrl(query);
       let videoTitle = "YouTube Video";
-
-      if (!videoUrl) {
-        try {
-          const results = await searchYoutube(query, 1);
-          if (results && results.length > 0) {
-            videoUrl = results[0].url;
-            videoTitle = results[0].title || videoTitle;
-          }
-        } catch (searchErr) {}
-      }
 
       if (!videoUrl) {
         const search = await axios.get(
@@ -272,7 +205,9 @@ Module(
           { timeout: 20000 }
         );
         if (!search.data || !search.data.status || !search.data.result?.length) {
-          await safeDeleteMsg(message, waitMsg);
+          if (waitMsg && waitMsg.key) {
+            await message.client.sendMessage(message.jid, { delete: waitMsg.key });
+          }
           return await message.sendReply("❌ No video found for your query.");
         }
 
@@ -304,10 +239,14 @@ Module(
         { quoted: message.data }
       );
 
-      await safeDeleteMsg(message, waitMsg);
+      if (waitMsg && waitMsg.key) {
+        await message.client.sendMessage(message.jid, { delete: waitMsg.key });
+      }
     } catch (err) {
       await message.sendReply(`❌ *Video Download Failed:* Please check the link or try again.`);
-      await safeDeleteMsg(message, waitMsg);
+      if (waitMsg && waitMsg.key) {
+        await message.client.sendMessage(message.jid, { delete: waitMsg.key });
+      }
     }
   }
 );

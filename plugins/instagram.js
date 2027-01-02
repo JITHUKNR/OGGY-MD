@@ -116,7 +116,7 @@ async function processInstagram(message, cmd, targetUrl) {
 // --- 1. COMMAND HANDLER (.ig, .reel, .photo, .video, .song, .story) ---
 Module(
   {
-    pattern: "(insta|reel|song|video|photo|pic|mp3|mp4|story)(?:\\s+(.*))?$",
+    pattern: "^[.]?(ig|insta|reel|song|video|photo|pic|mp3|mp4|story)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Download High Quality Instagram Reels, Stories & Carousel Posts",
     use: "download",

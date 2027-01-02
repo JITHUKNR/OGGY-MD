@@ -241,7 +241,7 @@ const baseConfig = {
   NOT_ALLOWED: process.env.NOT_ALLOWED || "852",
   CHATBOT: process.env.CHATBOT || "off",
   HANDLERS: process.env.HANDLERS || ".,",
-  STICKER_DATA: process.env.STICKER_DATA || "𝚫𝚩𝚮𝚰𝚰𝚾𝚭🌚🤍;;❤️",
+  STICKER_DATA: process.env.STICKER_DATA || "OGGY-MD;ABHIIXZ",
   BOT_NAME: process.env.BOT_NAME || "OGGY-MD",
   AUDIO_DATA:
     process.env.AUDIO_DATA === undefined || process.env.AUDIO_DATA === "private"

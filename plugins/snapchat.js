@@ -99,7 +99,7 @@ async function processSnapchat(message, cmd, targetUrl) {
 // --- 1. COMMAND HANDLER (.snap, .snapchat, .spotlight) ---
 Module(
   {
-    pattern: "(snap|snapchat|spotlight)(?:\\s+(.*))?$",
+    pattern: "^[.]?(snap|snapchat|spotlight)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Download High Quality Snapchat Spotlight & Stories",
     use: "download",

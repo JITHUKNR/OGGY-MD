@@ -109,7 +109,7 @@ async function processTwitter(message, cmd, targetUrl) {
 // --- 1. COMMAND HANDLER (.tw, .twitter, .x) ---
 Module(
   {
-    pattern: "(tw|twitter|x|video|song|photo|pic|mp3|mp4)(?:\\s+(.*))?$",
+    pattern: "^[.]?(tw|twitter|x|video|song|photo|pic|mp3|mp4)(?:\\s+(.*))?$",
     fromMe: isFromMe,
     desc: "Download High Quality Twitter / X Videos and Photos",
     use: "download",
